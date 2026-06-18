@@ -72,6 +72,10 @@ describe('Language Detection', () => {
     expect(detectLanguage('Program.cs')).toBe('csharp');
   });
 
+  it('should detect VB.NET files', () => {
+    expect(detectLanguage('Account.vb')).toBe('vbnet');
+  });
+
   it('should detect PHP files', () => {
     expect(detectLanguage('index.php')).toBe('php');
   });
@@ -1262,6 +1266,118 @@ public class Reader
     const enumMembers = result.nodes.filter((n) => n.kind === 'enum_member').map((n) => n.name);
     expect(enumMembers).toContain('ReadAsDateTimeOffset');
     expect(enumMembers).toContain('ReadAsDouble');
+  });
+});
+
+describe('VB.NET Extraction', () => {
+  // One source exercising the shapes the vendored grammar was patched for:
+  // generic `(Of T)`, separate-line `Inherits`/`Implements`, member-level
+  // `Implements`, `New Foo(args)`, and the `As New` shorthand.
+  const code = `
+Imports System
+Imports System.Collections.Generic
+
+Namespace Acme.Billing
+
+    Public Interface IRepository(Of T)
+        Function GetById(id As Integer) As T
+    End Interface
+
+    Public Enum Status
+        Active = 0
+        Closed = 1
+    End Enum
+
+    Public Structure Money
+        Public Amount As Decimal
+        Public Currency As String
+    End Structure
+
+    Public Class Account
+        Implements IRepository(Of Account)
+
+        Private ReadOnly _id As Integer
+        Public Property Balance As Decimal
+        Public Const MaxOverdraft As Decimal = 1000D
+        Private ReadOnly _items As New List(Of Account)
+
+        Public Sub New(id As Integer)
+            _id = id
+        End Sub
+
+        Public Function GetById(id As Integer) As Account Implements IRepository(Of Account).GetById
+            Return Load(id)
+        End Function
+
+        Private Function Load(id As Integer) As Account
+            Return New Account(id)
+        End Function
+
+        Public Async Function Withdraw(amount As Decimal) As Task
+            Balance = Balance - amount
+        End Function
+    End Class
+
+    Public Module Helpers
+        Public Function FormatMoney(m As Money) As String
+            Return m.Currency
+        End Function
+    End Module
+
+End Namespace
+`;
+
+  it('should detect the file as vbnet', () => {
+    const result = extractFromSource('Account.vb', code);
+    expect(result.nodes.every((n) => n.language === 'vbnet' || n.kind === 'file')).toBe(true);
+  });
+
+  it('extracts classes, modules, interfaces, structures and enums', () => {
+    const result = extractFromSource('Account.vb', code);
+    const byName = (name: string) => result.nodes.find((n) => n.name === name);
+
+    expect(byName('Account')?.kind).toBe('class');
+    // A VB Module is a static container — modeled as a class.
+    expect(byName('Helpers')?.kind).toBe('class');
+    expect(byName('IRepository')?.kind).toBe('interface');
+    expect(byName('Money')?.kind).toBe('struct');
+    expect(byName('Status')?.kind).toBe('enum');
+
+    const enumMembers = result.nodes.filter((n) => n.kind === 'enum_member').map((n) => n.name);
+    expect(enumMembers).toContain('Active');
+    expect(enumMembers).toContain('Closed');
+  });
+
+  it('extracts subs, functions, constructors and the namespace', () => {
+    const result = extractFromSource('Account.vb', code);
+    const methods = result.nodes.filter((n) => n.kind === 'method').map((n) => n.name);
+
+    expect(methods).toContain('GetById');
+    expect(methods).toContain('Load');
+    expect(methods).toContain('Withdraw');
+    expect(methods).toContain('FormatMoney');
+    // `Sub New` constructors are named "New".
+    expect(methods).toContain('New');
+    // Namespace node qualifies the contained types.
+    expect(result.nodes.some((n) => n.kind === 'namespace' && n.name === 'Acme.Billing')).toBe(true);
+  });
+
+  it('marks visibility, async and constants', () => {
+    const result = extractFromSource('Account.vb', code);
+    const byName = (name: string) => result.nodes.find((n) => n.name === name);
+
+    expect(byName('Account')?.visibility).toBe('public');
+    expect(byName('Withdraw')?.isAsync).toBe(true);
+    // `Const` fields are constants, not plain fields (drives value-reference edges).
+    expect(byName('MaxOverdraft')?.kind).toBe('constant');
+    expect(byName('Balance')?.kind).toBe('property');
+    expect(byName('_id')?.kind).toBe('field');
+  });
+
+  it('extracts Imports as import nodes', () => {
+    const result = extractFromSource('Account.vb', code);
+    const imports = result.nodes.filter((n) => n.kind === 'import').map((n) => n.name);
+    expect(imports.some((n) => n.includes('System'))).toBe(true);
   });
 });
 

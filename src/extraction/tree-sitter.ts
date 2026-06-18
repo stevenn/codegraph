@@ -1567,7 +1567,13 @@ export class TreeSitterExtractor {
     // Skip forward declarations and type references (no body = not a definition)
     // — EXCEPT C# positional records (`record struct M(decimal Amount);`),
     // complete definitions with no body block. (#831)
-    const body = getChildByField(node, this.extractor.bodyField);
+    // resolveBody first so languages whose members are inline children rather than
+    // a `body` field (VB `Structure … End Structure`) still extract — it returns
+    // the node itself, which is non-null, mirroring extractClass. Languages without
+    // resolveBody (C/C++/Rust) fall through to getChildByField, preserving the
+    // forward-declaration skip.
+    const body = this.extractor.resolveBody?.(node, this.extractor.bodyField)
+      ?? getChildByField(node, this.extractor.bodyField);
     if (!body && node.type !== 'record_declaration') return;
 
     const name = extractName(node, this.source, this.extractor);
@@ -1751,7 +1757,7 @@ export class TreeSitterExtractor {
     // constant/variable, not field). Scoped to languages whose `isConst`
     // predicate is field-shaped — other languages' fields stay `field`.
     const fieldKind: NodeKind =
-      (this.language === 'java' || this.language === 'csharp') &&
+      (this.language === 'java' || this.language === 'csharp' || this.language === 'vbnet') &&
       (this.extractor.isConst?.(node) ?? false)
         ? 'constant'
         : 'field';
@@ -2963,6 +2969,25 @@ export class TreeSitterExtractor {
 
     const callerId = this.nodeStack[this.nodeStack.length - 1];
     if (!callerId) return;
+
+    // Language hook to override the callee name or drop the call (VB `With`-block
+    // leading-dot calls: qualify the member with the inferred receiver type, or
+    // skip when it can't be inferred — a bare member name is worse than no edge).
+    // The body walker still recurses into this node's arguments afterward, so
+    // nested calls are unaffected.
+    const overridden = this.extractor?.resolveCallName?.(node, this.source);
+    if (overridden) {
+      if (!overridden.skip && overridden.name) {
+        this.unresolvedReferences.push({
+          fromNodeId: callerId,
+          referenceName: overridden.name,
+          referenceKind: 'calls',
+          line: node.startPosition.row + 1,
+          column: node.startPosition.column,
+        });
+      }
+      return;
+    }
 
     // Get the function/method being called
     let calleeName = '';

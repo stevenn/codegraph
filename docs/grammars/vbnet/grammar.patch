@@ -1,0 +1,359 @@
+--- /tmp/vb-grammar.js	2026-06-18 08:02:48
++++ /tmp/tree-sitter-vb-dotnet/grammar.js	2026-06-18 13:38:11
+@@ -15,12 +15,16 @@
+   extras: $ => [
+     $.comment,
+     /[ \t\f\u00A0]+/,        // whitespace except newlines
+-    $._line_continuation    
++    $._line_continuation
+   ],
+ 
+   
+   conflicts: $ => [
+     [$.type, $.invocation],
++    [$.type, $.new_expression],   // `New Foo(args)`: (...) is an argument_list, not an array rank on the type
++    [$.argument_list, $.array_rank_specifier], // `New Foo()`: empty () — prefer the constructor arg list
++    [$.attribute_block],  // optional terminator vs a following `:` after `<…>`
++    [$.parameter_list, $.argument_list], // both start `( <newlines>` — let GLR pick by context
+     [$.type] ,
+     [$.new_expression] ,
+     [$.type_argument_list] ,
+@@ -42,12 +46,16 @@
+     
+     source_file: $ => seq(
+     optional($.option_statements),
+-    repeat($.imports_statement),
++    // Imports, attributes, namespaces and top-level types may be interleaved with
++    // blank lines / preprocessor directives — a single repeat keeps blank lines
++    // BETWEEN Imports groups (and before the first type) from breaking the parse.
+     repeat(choice(
++      $.imports_statement,
+       $.attribute_block,
+       $.namespace_block,
+       $.type_declaration,
+-      alias($._terminator, $.blank_line) // 
++      $.preprocessor_directive,
++      alias($._terminator, $.blank_line)
+     ))
+   ),
+ 
+@@ -98,10 +106,11 @@
+       field('name', $.namespace_name),
+       $._terminator,
+       repeat(choice(
+-        $.attribute_block, 
+-        $.type_declaration, 
++        $.attribute_block,
++        $.type_declaration,
+         $.namespace_block,
+         $.imports_statement,  // Allow imports inside namespace
++        $.preprocessor_directive,
+         alias($._terminator, $.blank_line)  // Allow blank lines
+       )),
+       kw('End'), kw('Namespace'), $._terminator
+@@ -113,8 +122,6 @@
+       kw('Class'),
+       field('name', $.identifier),
+       optional($.type_parameters),
+-      optional(field('inherits', $.inherits_clause)),
+-      optional(field('implements', $.implements_clause)),
+       $._terminator,
+       repeat($._member_declaration),
+       kw('End'), kw('Class'), $._terminator
+@@ -136,7 +143,6 @@
+       kw('Structure'),
+       field('name', $.identifier),
+       optional($.type_parameters),
+-      optional(field('implements', $.implements_clause)),
+       $._terminator,
+       repeat($._member_declaration),
+       kw('End'), kw('Structure'), $._terminator
+@@ -148,7 +154,6 @@
+       kw('Interface'),
+       field('name', $.identifier),
+       optional($.type_parameters),
+-      optional(field('inherits', $.inherits_clause)), // interfaces can inherit multiple interfaces
+       $._terminator,
+       repeat($._member_declaration),
+       kw('End'), kw('Interface'), $._terminator
+@@ -159,11 +164,13 @@
+       field('modifiers', optional($.modifiers)),
+       kw('Enum'),
+       field('name', $.identifier),
++      optional(seq(kw('As'), field('underlying', $.type))), // `Enum X As Integer`
+       $._terminator,
+-      repeat($.enum_member),
++      repeat(choice($.enum_member, $.preprocessor_directive, alias($._terminator, $.blank_line))),
+       kw('End'), kw('Enum'), $._terminator
+     ),
+     enum_member: $ => seq(
++      optional(field('attributes', $.attribute_block)),
+       field('name', $.identifier),
+       optional(seq('=', field('value', $.expression))),
+       $._terminator
+@@ -181,15 +188,21 @@
+       $._terminator
+     ),
+ 
+-    // Inheritance clause (for classes or interfaces)
+-    inherits_clause: $ => seq(kw('Inherits'), commaSep1($.type)),
+-    // Implements clause (for classes or structures implementing interfaces)
+-    implements_clause: $ => seq(kw('Implements'), commaSep1($.type)),
++    // Inheritance clause (for classes or interfaces) — its own line in VB, e.g.
++    //   Public Class Foo
++    //       Inherits Bar
++    // so it is a line-terminated statement that appears at the top of the body.
++    inherits_clause: $ => seq(kw('Inherits'), commaSep1($.type), $._terminator),
++    // Implements clause (for classes or structures implementing interfaces) — also
++    // its own line, and a type may have several.
++    implements_clause: $ => seq(kw('Implements'), commaSep1($.type), $._terminator),
+ 
+     // Generic type parameter definitions: e.g., (Of T As {Constraint})
+     type_parameters: $ => seq(
++      '(',
+       kw('Of'),
+-      commaSep1($.type_parameter)
++      commaSep1($.type_parameter),
++      ')'
+     ),
+     type_parameter: $ => seq(
+       field('name', $.identifier),
+@@ -207,7 +220,10 @@
+       '<',
+       commaSep1($.attribute),
+       '>',
+-      $._terminator
++      // Terminator is OPTIONAL: an attribute may sit inline before its target
++      // (`<Foo> Public Sub Bar()`) or on its own line continued with `_`
++      // (`<Serializable()> _`), in neither of which a terminator follows.
++      optional($._terminator)
+     ),
+     // attribute: $ => seq(
+     //   optional(seq(field('target', $.identifier), ':')),  // e.g., Assembly: or Module: target
+@@ -236,13 +252,23 @@
+     // Type member declarations inside class/module/etc.
+     _member_declaration: $ => choice(
+       alias($._terminator, $.blank_line),
++      $.preprocessor_directive,  // `#Region "…"` / `#End Region` / `#If` between members
++      $.inherits_clause,
++      $.implements_clause,
+       $.const_declaration,
+       $.field_declaration,
+       $.method_declaration,
+       $.constructor_declaration,
+       $.property_declaration,
+       $.event_declaration,
+-      $.delegate_declaration    // nested delegate type
++      $.delegate_declaration,   // nested delegate type
++      // Nested type declarations — VB freely nests enums/classes/structures/
++      // interfaces/modules inside a type.
++      $.class_block,
++      $.module_block,
++      $.structure_block,
++      $.interface_block,
++      $.enum_block
+     ),
+ 
+     // Constant definitions (inside classes or procedures)
+@@ -274,14 +300,22 @@
+       optional(seq('=', field('initializer', $.expression)))
+     ),
+     array_rank_specifier: $ => seq('(', optional(repeat(',')), ')'),  // e.g. "()" or "(,)" for array dimensions
+-    as_clause: $ => seq(kw('As'), field('type', $.type)),
++    // `As <type>` or the "As New" shorthand that declares and instantiates in one
++    // go: `Dim x As New Foo(args)`, `Private cache As New Dictionary(Of K, V)`.
++    as_clause: $ => seq(kw('As'), choice(
++      field('type', $.type),
++      field('new', $.new_expression)
++    )),
+ 
+     // Type (for variables, parameters, return types, etc.)
+     type: $ => choice(
+       $.primitive_type,
+       $.array_type,
+       $.generic_type,
+-      seq($.namespace_name, optional($.type_argument_list), optional($.array_rank_specifier))
++      // No trailing array_rank here — `array_type` already covers `Foo()` arrays.
++      // Keeping it would let `type` swallow a constructor arg list, so
++      // `New Foo("x")` mis-parses the (...) as an array rank.
++      seq($.namespace_name, optional($.type_argument_list))
+     ),
+ 
+     generic_type: $ => prec.left(3, seq(
+@@ -302,7 +336,7 @@
+       kw('Char'), kw('String'),
+       kw('Object'), kw('Date')
+     )),
+-    type_argument_list: $ => seq(kw('Of'), commaSep1($.type)),
++    type_argument_list: $ => seq('(', kw('Of'), commaSep1($.type), ')'),
+ 
+     // Method (Sub/Function) declaration inside a class/module or as a procedure in a module
+     method_declaration: $ => seq(
+@@ -313,6 +347,8 @@
+       optional($.type_parameters),
+       field('parameters', $.parameter_list),
+       optional(seq(kw('As'), field('return_type', $.type))),  // only for Function
++      optional(field('implements', $.member_implements_clause)),  // explicit interface impl
++      optional(field('handles', $.handles_clause)),               // WithEvents handler
+       choice(
+         // With body:
+         seq($._terminator, repeat($.statement), kw('End'), choice(kw('Sub'), kw('Function')), $._terminator),
+@@ -321,6 +357,18 @@
+       )
+     ),
+ 
++    // Member-level "Implements IFace.Member [, ...]" — VB requires this on each
++    // member that satisfies an interface (unlike C#'s implicit implementation).
++    member_implements_clause: $ => seq(
++      kw('Implements'),
++      commaSep1(seq($.type, '.', field('member', $.identifier)))
++    ),
++    // "Handles obj.Event [, ...]" — wires a Sub to one or more WithEvents events.
++    handles_clause: $ => seq(
++      kw('Handles'),
++      commaSep1(seq($.identifier, repeat(seq('.', $.identifier))))
++    ),
++
+     // Constructor (Sub New) declaration
+     constructor_declaration: $ => seq(
+       optional(field('attributes', $.attribute_block)),
+@@ -341,6 +389,7 @@
+       field('name', $.identifier),
+       optional(field('parameters', $.parameter_list)),  // indexed properties
+       optional($.as_clause),
++      optional(field('implements', $.member_implements_clause)),  // explicit interface impl
+       choice(
+         // Auto-property or declaration without body:
+         seq(optional(seq('=', field('initializer', $.expression))), $._terminator),
+@@ -405,7 +454,12 @@
+     ),
+ 
+     // Parameter list for methods/delegates (Parentheses with comma-separated parameters)
+-    parameter_list: $ => seq('(', optional(commaSep($.parameter)), ')'),
++    // `repeat($._newline)` after `(` and before `)` is VB's implicit line
++    // continuation for the common multi-line shapes — `Sub Foo(` then params on
++    // the next line(s) — without the `_` character. Newlines stay significant
++    // everywhere else, so this can't merge unrelated statements. (commaSep already
++    // tolerates a newline after each comma.)
++    parameter_list: $ => seq('(', optional(seq(repeat($._newline), commaSep1($.parameter), repeat($._newline))), ')'),
+     // parameter: $ => seq(
+     //   optional(choice(kw('ByVal'), kw('ByRef'), kw('ParamArray'))),
+     //   field('name', $.identifier),
+@@ -459,6 +513,10 @@
+       kw('Dim'),
+       commaSep1(seq(
+         field('name', $.identifier),
++        // Array declarator: `Dim params() As Object`, `Dim grid(,) As Integer`,
++        // `Dim buf(1024) As Byte`. Without this the pervasive
++        // `Dim x() As Object = db.QueryRow(...)` idiom breaks and cascades.
++        optional(choice($.array_rank_specifier, $.argument_list)),
+         optional($.as_clause),
+         optional(seq('=', field('initializer', $.expression)))
+       )),
+@@ -481,6 +539,7 @@
+     left_hand_side: $ => choice(
+       $.identifier,
+       $.member_access,
++      $.implicit_member_access,   // `.Member = x` inside a With block
+       $.element_access
+     ),
+ 
+@@ -618,6 +677,7 @@
+     for_each_statement: $ => seq(
+       kw('For'), kw('Each'),
+       field('variable', $.identifier),
++      optional($.as_clause), // `For Each row As ISimpleTableRow In _rows`
+       kw('In'),
+       field('collection', $.expression),
+       $._terminator,
+@@ -699,6 +759,7 @@
+       $.identifier,
+       $.parenthesized_expression,
+       $.member_access,
++      $.implicit_member_access,
+       $.element_access,
+       $.invocation,
+       $.unary_expression,
+@@ -711,11 +772,11 @@
+ 
+     array_literal: $ => seq(
+       '{',
+-      optional(commaSep($.expression)),
++      optional(seq(repeat($._newline), commaSep1($.expression), repeat($._newline))),
+       '}'
+     ),
+ 
+-    parenthesized_expression: $ => seq('(', $.expression, ')'),
++    parenthesized_expression: $ => seq('(', repeat($._newline), $.expression, repeat($._newline), ')'),
+ 
+     lambda_expression: $ => prec.right(seq(
+       choice(kw('Function'), kw('Sub')),
+@@ -738,13 +799,13 @@
+     ),
+     
+     invocation: $ => prec.left(1, seq(
+-      field('target', choice($.member_access, $.identifier)),
++      field('target', choice($.member_access, $.implicit_member_access, $.identifier)),
+       field('arguments', $.argument_list)
+     )),
+ 
+     argument_list: $ => seq(
+       '(',
+-      optional(commaSep($.argument)),
++      optional(seq(repeat($._newline), commaSep1($.argument), repeat($._newline))),
+       ')'
+     ),
+     argument: $ => choice(
+@@ -760,10 +821,19 @@
+     // ),
+     member_access: $ => prec.left(10, seq(
+       field('object', $.expression),
+-      '.',
++      choice('.', '?.'),   // `obj.Member` and null-conditional `obj?.Member`
+       field('member', $.identifier)
+     )),
+ 
++    // Leading-dot member access with an implicit receiver — the `With obj` … `.Member`
++    // form. The vbnet extractor infers the receiver type from the enclosing
++    // with_statement and qualifies the call, so these resolve instead of becoming
++    // unresolvable bare member names.
++    implicit_member_access: $ => prec.left(10, seq(
++      choice('.', '?.'),
++      field('member', $.identifier)
++    )),
++
+     // Element/array index access: expr(index, index, ...)
+     element_access: $ => seq(
+       field('object', $.expression),
+@@ -781,8 +851,16 @@
+     // ),
+     new_expression: $ => seq(
+       kw('New'),
+-      field('type', $.type),
++      // Parse only the type NAME (+ optional `(Of …)`), never `array_type`/the
++      // trailing array rank — otherwise the constructor's (args) is mis-read as
++      // an array rank (`New Foo("x")`). `array_rank_specifier` below still allows
++      // array creation: `New Integer() {1, 2}`.
++      field('type', seq(
++        choice($.primitive_type, $.namespace_name),
++        optional($.type_argument_list)
++      )),
+       optional($.argument_list),
++      optional($.array_rank_specifier),
+       optional(choice(
+         $.object_initializers,
+         $.with_initializer
+@@ -831,9 +909,11 @@
+         [0, choice(kw('And'), kw('Or'), kw('Xor'))],   // boolean/bitwise AND/OR/XOR
+         [-1, choice(kw('AndAlso'), kw('OrElse'))]      // short-circuit logical operators (lowest precedence)
+       ];
+-      // Build binary expression rules for each operator with correct precedence and associativity
++      // Build binary expression rules for each operator with correct precedence and associativity.
++      // `repeat($._newline)` after the operator is VB's implicit continuation: a line
++      // ending in a binary operator (`"a" &` / `x +`) continues on the next line.
+       return choice(...table.map(([precedence, operator]) =>
+-        prec.left(precedence, seq(field('left', $.expression), field('operator', operator), field('right', $.expression)))
++        prec.left(precedence, seq(field('left', $.expression), field('operator', operator), repeat($._newline), field('right', $.expression)))
+       ));
+     },
+ 
