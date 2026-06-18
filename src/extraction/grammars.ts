@@ -28,6 +28,7 @@ const WASM_GRAMMAR_FILES: Record<GrammarLanguage, string> = {
   c: 'tree-sitter-c.wasm',
   cpp: 'tree-sitter-cpp.wasm',
   csharp: 'tree-sitter-c_sharp.wasm',
+  vbnet: 'tree-sitter-vb-dotnet.wasm',
   php: 'tree-sitter-php.wasm',
   ruby: 'tree-sitter-ruby.wasm',
   swift: 'tree-sitter-swift.wasm',
@@ -70,6 +71,7 @@ export const EXTENSION_MAP: Record<string, Language> = {
   '.hpp': 'cpp',
   '.hxx': 'cpp',
   '.cs': 'csharp',
+  '.vb': 'vbnet',
   // ASP.NET Razor / Blazor markup — custom RazorExtractor (links @model/@inject/
   // component tags to their C# types; markup isn't a tree-sitter grammar).
   '.cshtml': 'razor',
@@ -215,8 +217,13 @@ export async function loadGrammarsForLanguages(languages: Language[]): Promise<v
       // build (ABI 13) has no primary-constructor support and parses
       // `class Foo(...)` as an ERROR that swallows the whole class (#237); we
       // vendor the upstream ABI-15 tree-sitter-c-sharp 0.23.5 wasm, which parses
-      // primary constructors natively.
-      const wasmPath = (lang === 'pascal' || lang === 'scala' || lang === 'lua' || lang === 'luau' || lang === 'csharp' || lang === 'r')
+      // primary constructors natively. VB.NET: there is no off-the-shelf grammar
+      // in tree-sitter-wasms; we vendor a locally-patched build of
+      // CodeAnt-AI/tree-sitter-vb-dotnet (MIT) — the upstream 0.1.x grammar can't
+      // parse generic `(Of T)` declarations, separate-line `Inherits`/`Implements`,
+      // member-level `Implements`/`Handles`, `New Foo(args)`, or the `As New`
+      // shorthand; the patched grammar source lives in docs/grammars/vbnet/.
+      const wasmPath = (lang === 'pascal' || lang === 'scala' || lang === 'lua' || lang === 'luau' || lang === 'csharp' || lang === 'r' || lang === 'vbnet')
         ? path.join(__dirname, 'wasm', wasmFile)
         : require.resolve(`tree-sitter-wasms/out/${wasmFile}`);
       const language = await WasmLanguage.load(wasmPath);
@@ -408,6 +415,7 @@ export function getLanguageDisplayName(language: Language): string {
     c: 'C',
     cpp: 'C++',
     csharp: 'C#',
+    vbnet: 'VB.NET',
     razor: 'Razor/Blazor',
     php: 'PHP',
     ruby: 'Ruby',

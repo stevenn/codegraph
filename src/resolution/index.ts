@@ -191,6 +191,40 @@ const CPP_BUILT_INS = new Set([
   'move', 'forward', 'swap',
 ]);
 
+// VB.NET intrinsic functions (Microsoft.VisualBasic + language operators) that are
+// frequently written bare — `Len(s)`, `UBound(a)`, `Left(s, n)`, `CInt(x)` — and so
+// name-match onto same-named user symbols, manufacturing false call edges. These are
+// filtered ONLY when no real method/function in the project declares the name (the
+// `callableNames` guard in isBuiltInOrExternal), so a genuine user method that happens
+// to be called `Len` or `Split` keeps its edges while `UBound`→a field and
+// `Left`/`Right`→an enum member are dropped.
+const VB_BUILT_INS = new Set([
+  // Conversion + type operators (never legitimately a user method name)
+  'CBool', 'CByte', 'CChar', 'CDate', 'CDbl', 'CDec', 'CInt', 'CLng', 'CObj',
+  'CSByte', 'CShort', 'CSng', 'CStr', 'CUInt', 'CULng', 'CUShort', 'CType',
+  'DirectCast', 'TryCast', 'GetType',
+  // Type tests
+  'IsNothing', 'IsNumeric', 'IsDate', 'IsArray', 'IsDBNull', 'IsError', 'IsReference',
+  'TypeName', 'VarType',
+  // Array bounds
+  'UBound', 'LBound',
+  // String functions
+  'Len', 'Left', 'Right', 'Mid', 'Trim', 'LTrim', 'RTrim', 'UCase', 'LCase',
+  'InStr', 'InStrRev', 'Replace', 'Split', 'Join', 'StrComp', 'StrConv', 'StrReverse',
+  'StrDup', 'Space', 'Format', 'FormatNumber', 'FormatCurrency', 'FormatPercent',
+  'FormatDateTime', 'Chr', 'ChrW', 'Asc', 'AscW', 'Str', 'Val', 'Hex', 'Oct',
+  // Math
+  'Abs', 'Sgn', 'Sqr', 'Int', 'Fix', 'Rnd', 'Round',
+  // Flow helpers
+  'IIf', 'Choose', 'Switch', 'Nz',
+  // Date/time
+  'DateAdd', 'DateDiff', 'DatePart', 'DateSerial', 'DateValue', 'TimeSerial',
+  'TimeValue', 'Year', 'Month', 'Day', 'Hour', 'Minute', 'Second', 'Weekday',
+  'MonthName', 'WeekdayName', 'Timer',
+  // Interaction
+  'MsgBox', 'InputBox',
+]);
+
 /**
  * Reference Resolver
  *
@@ -227,6 +261,7 @@ export class ReferenceResolver {
   private lowerNameCache: LRUCache<string, Node[]>; // lower(name) → nodes cache
   private qualifiedNameCache: LRUCache<string, Node[]>; // qualified_name → nodes cache
   private knownNames: Set<string> | null = null; // all known symbol names for fast pre-filtering
+  private callableNames: Set<string> | null = null; // method/function names only (VB builtin guard)
   private knownFiles: Set<string> | null = null;
   private cachesWarmed = false;
   // tsconfig/jsconfig path-alias map. `undefined` = not yet computed,
@@ -308,6 +343,8 @@ export class ReferenceResolver {
 
     // Cache all distinct symbol names for fast pre-filtering (just strings, not full nodes)
     this.knownNames = new Set(this.queries.getAllNodeNames());
+    // Callable names only — guards the VB-builtin filter (see isBuiltInOrExternal).
+    this.callableNames = new Set(this.queries.getCallableNodeNames());
 
     this.cachesWarmed = true;
   }
@@ -324,6 +361,7 @@ export class ReferenceResolver {
     this.lowerNameCache.clear();
     this.qualifiedNameCache.clear();
     this.knownNames = null;
+    this.callableNames = null;
     this.knownFiles = null;
     this.cachesWarmed = false;
   }
@@ -1116,6 +1154,17 @@ export class ReferenceResolver {
       if (C_BUILT_INS.has(name) || CPP_BUILT_INS.has(name)) {
         return !this.hasAnyPossibleMatch(name);
       }
+    }
+
+    // VB.NET intrinsics (`Len`, `UBound`, `Left`, `CInt`, …) are written bare and
+    // name-match onto same-named user symbols. Filter ONLY when no real callable
+    // (method/function) declares the name: that strips `UBound`→a field and
+    // `Left`/`Right`→an enum member while leaving a genuine user method named
+    // `Len`/`Split` resolvable. Conservative by design — a builtin that collides
+    // with a real method keeps its (possibly-intrinsic) edges rather than risk
+    // dropping a real one.
+    if (ref.language === 'vbnet' && VB_BUILT_INS.has(name)) {
+      return !this.callableNames?.has(name);
     }
 
     return false;

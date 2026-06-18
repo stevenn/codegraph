@@ -216,6 +216,7 @@ export class QueryBuilder {
     getUnresolvedBatch?: SqliteStatement;
     getAllFilePaths?: SqliteStatement;
     getAllNodeNames?: SqliteStatement;
+    getCallableNodeNames?: SqliteStatement;
     getDominantFile?: SqliteStatement;
     getTopRouteFile?: SqliteStatement;
     getRoutingManifest?: SqliteStatement;
@@ -1657,6 +1658,24 @@ export class QueryBuilder {
       this.stmts.getAllNodeNames = this.db.prepare('SELECT DISTINCT name FROM nodes');
     }
     const rows = this.stmts.getAllNodeNames.all() as Array<{ name: string }>;
+    return rows.map((r) => r.name);
+  }
+
+  /**
+   * Distinct names of callable symbols only (methods/functions). Used by the
+   * resolver to decide whether a name that collides with a language builtin
+   * (e.g. VB `Len`/`UBound`) is a real call target: a builtin is filtered only
+   * when NO callable declares it, so calls to a user method named after a
+   * builtin still resolve while calls to a builtin colliding with a non-callable
+   * (a field named `UBound`, an enum member `Left`) are dropped.
+   */
+  getCallableNodeNames(): string[] {
+    if (!this.stmts.getCallableNodeNames) {
+      this.stmts.getCallableNodeNames = this.db.prepare(
+        "SELECT DISTINCT name FROM nodes WHERE kind IN ('method', 'function')"
+      );
+    }
+    const rows = this.stmts.getCallableNodeNames.all() as Array<{ name: string }>;
     return rows.map((r) => r.name);
   }
 

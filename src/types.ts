@@ -75,6 +75,7 @@ export const LANGUAGES = [
   'c',
   'cpp',
   'csharp',
+  'vbnet',
   'razor',
   'php',
   'ruby',

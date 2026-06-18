@@ -250,6 +250,15 @@ export interface LanguageExtractor {
   extractBareCall?: (node: SyntaxNode, source: string) => string | undefined;
 
   /**
+   * Override how a call node's callee name is computed, or drop the call. Consulted
+   * at the top of the core's extractCall. Used by VB for `With`-block leading-dot
+   * calls, whose receiver is implicit: return `{ name }` to emit a receiver-qualified
+   * reference (`Type.Member`), `{ skip: true }` to drop the call (a bare member name
+   * is worse than no edge), or `undefined` to fall through to default extraction.
+   */
+  resolveCallName?: (node: SyntaxNode, source: string) => { name?: string; skip?: boolean } | undefined;
+
+  /**
    * Node types representing a file-level package/namespace declaration
    * (e.g. Kotlin `package_header`, Java `package_declaration`). When set,
    * the core wraps every top-level declaration in an implicit `namespace`

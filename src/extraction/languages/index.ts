@@ -16,6 +16,7 @@ import { rustExtractor } from './rust';
 import { javaExtractor } from './java';
 import { cExtractor, cppExtractor } from './c-cpp';
 import { csharpExtractor } from './csharp';
+import { vbnetExtractor } from './vbnet';
 import { phpExtractor } from './php';
 import { rubyExtractor } from './ruby';
 import { swiftExtractor } from './swift';
@@ -40,6 +41,7 @@ export const EXTRACTORS: Partial<Record<Language, LanguageExtractor>> = {
   c: cExtractor,
   cpp: cppExtractor,
   csharp: csharpExtractor,
+  vbnet: vbnetExtractor,
   php: phpExtractor,
   ruby: rubyExtractor,
   swift: swiftExtractor,
